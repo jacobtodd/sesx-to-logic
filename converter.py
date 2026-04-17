@@ -40,7 +40,143 @@ def parse_sesx(sesx_path):
 
 
 def write_aaf(tracks, out_path, session_name='Session'):
-    pass  # implemented in Task 3
+    import aaf2
+    from aaf2.rational import AAFRational
+    from aaf2.auid import AUID
+    import pathlib
+
+    SAMPLE_RATE = 44100
+    edit_rate = AAFRational(SAMPLE_RATE, 1)
+    PCM_COMPRESSION = AUID('04020202-0000-0000-060e-2b3404010101')
+
+    def parse_wav_info(path):
+        import struct, wave
+        try:
+            with wave.open(path, 'r') as wf:
+                return wf.getnframes(), wf.getnchannels(), wf.getframerate(), wf.getsampwidth() * 8
+        except Exception:
+            # Fallback for RF64/non-standard WAV
+            try:
+                with open(path, 'rb') as f:
+                    f.read(4); f.read(4); f.read(4)  # RIFF, size, WAVE
+                    while True:
+                        cid = f.read(4)
+                        if len(cid) < 4: return None
+                        sz = struct.unpack('<I', f.read(4))[0]
+                        if cid == b'fmt ':
+                            fmt = f.read(min(sz, 40))
+                            _, nch, sr, _, ba, bits = struct.unpack_from('<HHLLHH', fmt)
+                            if sz > 16: f.read(sz - 16)
+                        elif cid == b'data':
+                            nframes = sz // (nch * (bits // 8)) if bits and nch else 0
+                            return nframes, nch, sr, bits
+                        else:
+                            f.read(sz + sz % 2)
+            except Exception:
+                return None
+
+    file_mob_cache = {}
+
+    def get_or_create_mobs(f, wav_path):
+        if wav_path in file_mob_cache:
+            return file_mob_cache[wav_path]
+
+        info = parse_wav_info(wav_path)
+        if info is None:
+            return None
+        nframes, nchannels, sr, bits = info
+        block_align = nchannels * (bits // 8)
+
+        src = f.create.SourceMob()
+        src.name = pathlib.Path(wav_path).name
+        desc = f.create.PCMDescriptor()
+        desc['SampleRate'].value        = AAFRational(sr, 1)
+        desc['AudioSamplingRate'].value  = AAFRational(sr, 1)
+        desc['Channels'].value           = nchannels
+        desc['QuantizationBits'].value   = bits
+        desc['BlockAlign'].value         = block_align
+        desc['AverageBPS'].value         = sr * block_align
+        desc['Length'].value             = nframes
+        desc['Compression'].value        = PCM_COMPRESSION
+        loc = f.create.NetworkLocator()
+        loc['URLString'].value = pathlib.Path(wav_path).as_uri()
+        desc['Locator'].append(loc)
+        src.descriptor = desc
+        slot = src.create_sound_slot(edit_rate=AAFRational(sr, 1))
+        slot.slot_id = 1
+        null_clip = f.create.SourceClip(media_kind='sound', length=nframes)
+        slot.segment.length = nframes
+        slot.segment.components.append(null_clip)
+        f.content.mobs.append(src)
+
+        mmob = f.create.MasterMob()
+        mmob.name = pathlib.Path(wav_path).stem
+        m_slot = mmob.create_sound_slot(edit_rate=AAFRational(sr, 1))
+        m_slot.slot_id = 1
+        m_clip = f.create.SourceClip(
+            media_kind='sound', length=nframes,
+            mob_id=src.mob_id, slot_id=1, start=0)
+        m_slot.segment.length = nframes
+        m_slot.segment.components.append(m_clip)
+        f.content.mobs.append(mmob)
+
+        file_mob_cache[wav_path] = (mmob, nframes)
+        return mmob, nframes
+
+    with aaf2.open(out_path, 'w') as f:
+        comp = f.create.CompositionMob()
+        comp.name = session_name
+        f.content.mobs.append(comp)
+
+        for slot_id, track in enumerate(tracks, start=1):
+            t_slot = comp.create_sound_slot(edit_rate=edit_rate)
+            t_slot.slot_id = slot_id
+            t_slot.name = track['name']
+            cursor = 0  # running position in samples
+
+            for clip in track['clips']:
+                start_samples = int(clip['start'] * SAMPLE_RATE)
+                duration_samples = int(clip['duration'] * SAMPLE_RATE)
+                src_offset_samples = int(clip['src_offset'] * SAMPLE_RATE)
+
+                if start_samples > cursor:
+                    gap = start_samples - cursor
+                    t_slot.segment.components.append(
+                        f.create.Filler(media_kind='sound', length=gap))
+                    cursor += gap
+
+                wav_path = clip['file']
+                if not os.path.exists(wav_path):
+                    print(f"Warning: audio file not found, inserting silence: {wav_path}")
+                    t_slot.segment.components.append(
+                        f.create.Filler(media_kind='sound', length=duration_samples))
+                    cursor += duration_samples
+                    continue
+
+                result = get_or_create_mobs(f, wav_path)
+                if result is None:
+                    print(f"Warning: could not read audio file, inserting silence: {wav_path}")
+                    t_slot.segment.components.append(
+                        f.create.Filler(media_kind='sound', length=duration_samples))
+                    cursor += duration_samples
+                    continue
+
+                mmob, file_nframes = result
+                src_off = min(src_offset_samples, max(0, file_nframes - 1))
+                length = min(duration_samples, file_nframes - src_off)
+                if length <= 0:
+                    length = 1
+
+                t_slot.segment.components.append(f.create.SourceClip(
+                    media_kind='sound',
+                    length=length,
+                    mob_id=mmob.mob_id,
+                    slot_id=1,
+                    start=src_off,
+                ))
+                cursor += length
+
+            t_slot.segment.length = cursor
 
 
 def main():
