@@ -180,7 +180,21 @@ def write_aaf(tracks, out_path, session_name='Session'):
 
 
 def main():
-    pass  # implemented in Task 4
+    parser = argparse.ArgumentParser(
+        description='Convert Adobe Audition .sesx sessions to .aaf for Logic Pro import'
+    )
+    parser.add_argument('input', help='Path to .sesx file')
+    parser.add_argument('--output', required=True, help='Path to write .aaf file')
+    args = parser.parse_args()
+
+    tracks = parse_sesx(args.input)
+    if not tracks:
+        sys.exit("No audio tracks found in the session file.")
+
+    session_name = os.path.splitext(os.path.basename(args.input))[0]
+    write_aaf(tracks, args.output, session_name=session_name)
+    print(f"Done: {args.output}")
+    print("Open in Logic Pro via: File → Open → select the .aaf file")
 
 
 if __name__ == '__main__':
