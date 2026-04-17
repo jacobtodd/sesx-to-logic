@@ -57,6 +57,7 @@ def write_aaf(tracks, out_path, session_name='Session'):
         except Exception:
             # Fallback for RF64/non-standard WAV
             try:
+                nch = sr = bits = None
                 with open(path, 'rb') as f:
                     f.read(4); f.read(4); f.read(4)  # RIFF, size, WAVE
                     while True:
@@ -68,7 +69,7 @@ def write_aaf(tracks, out_path, session_name='Session'):
                             _, nch, sr, _, ba, bits = struct.unpack_from('<HHLLHH', fmt)
                             if sz > 16: f.read(sz - 16)
                         elif cid == b'data':
-                            nframes = sz // (nch * (bits // 8)) if bits and nch else 0
+                            nframes = sz // (nch * (bits // 8)) if (bits and nch and sr) else 0
                             return nframes, nch, sr, bits
                         else:
                             f.read(sz + sz % 2)
@@ -134,10 +135,14 @@ def write_aaf(tracks, out_path, session_name='Session'):
             t_slot.name = track['name']
             cursor = 0  # running position in samples
 
-            for clip in track['clips']:
+            for clip in sorted(track['clips'], key=lambda c: c['start']):
                 start_samples = int(clip['start'] * SAMPLE_RATE)
                 duration_samples = int(clip['duration'] * SAMPLE_RATE)
                 src_offset_samples = int(clip['src_offset'] * SAMPLE_RATE)
+
+                if start_samples < cursor:
+                    print(f"Warning: clip '{clip['name']}' overlaps previous clip, shifting to {cursor / SAMPLE_RATE:.3f}s")
+                    start_samples = cursor
 
                 if start_samples > cursor:
                     gap = start_samples - cursor
@@ -190,6 +195,10 @@ def main():
     tracks = parse_sesx(args.input)
     if not tracks:
         sys.exit("No audio tracks found in the session file.")
+
+    out_dir = os.path.dirname(os.path.abspath(args.output))
+    if not os.path.isdir(out_dir):
+        sys.exit(f"Output directory does not exist: {out_dir}")
 
     session_name = os.path.splitext(os.path.basename(args.input))[0]
     write_aaf(tracks, args.output, session_name=session_name)
