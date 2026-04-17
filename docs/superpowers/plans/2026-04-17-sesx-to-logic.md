@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build a Python CLI that converts Adobe Audition `.sesx` session files into Logic Pro `.logicx` project bundles, moving audio files into the bundle.
+**Goal:** Build a Python CLI that converts Adobe Audition `.sesx` session files into `.aaf` files that Logic Pro opens natively via File → Open — no templates, no manual steps.
 
-**Architecture:** Single `converter.py` script with three functions — `parse_sesx()`, `build_logicx()`, and `main()`. A hand-crafted template `.logicx` bundle is cloned for every conversion; its binary plist is patched with new tracks/clips using prototype-cloning (read the template's existing track/clip entries as prototypes, clone and modify for each new track).
+**Architecture:** Single `converter.py` with three functions: `parse_sesx()` (XML → track dicts), `write_aaf()` (track dicts → AAF via `aaf2` library), and `main()` (argparse entry point). Pattern mirrors the existing `protools-to-logic/ptx_to_aaf.py`.
 
-**Tech Stack:** Python 3.10+, `xml.etree.ElementTree` (stdlib), `plistlib` (stdlib), `argparse` (stdlib), `shutil` (stdlib)
+**Tech Stack:** Python 3.10+, `xml.etree.ElementTree` (stdlib), `argparse` (stdlib), [`aaf2`](https://pypi.org/project/aaf2/) (`pip install aaf2`)
 
 ---
 
@@ -14,11 +14,12 @@
 
 | File | Purpose |
 |---|---|
-| `converter.py` | Main script — parse_sesx, build_logicx, main |
-| `inspect_template.py` | One-time utility to print template plist structure |
+| `converter.py` | Main script — parse_sesx, write_aaf, main |
 | `tests/fixtures/test.sesx` | Minimal .sesx fixture for parser tests |
-| `template/` | Directory to hold the hand-crafted template.logicx |
-| `.gitignore` | Exclude venv, .DS_Store, *.pyc |
+| `tests/test_parse_sesx.py` | Unit tests for parse_sesx |
+| `tests/test_write_aaf.py` | Integration test for write_aaf |
+| `requirements.txt` | `aaf2` dependency |
+| `.gitignore` | Exclude venv, .DS_Store, *.pyc, *.aaf |
 
 ---
 
@@ -26,7 +27,7 @@
 
 **Files:**
 - Create: `.gitignore`
-- Create: `template/.gitkeep`
+- Create: `requirements.txt`
 
 - [ ] **Step 1: Create .gitignore**
 
@@ -36,22 +37,29 @@ __pycache__/
 *.pyc
 .DS_Store
 venv/
-*.logicx
-!template/template.logicx
+*.aaf
 ```
 
-- [ ] **Step 2: Create template placeholder**
+- [ ] **Step 2: Create requirements.txt**
 
-```bash
-touch /Users/jacobtodd/Projects/sesx-to-logic/template/.gitkeep
+```
+aaf2
 ```
 
-- [ ] **Step 3: Commit**
+- [ ] **Step 3: Install dependency**
 
 ```bash
 cd /Users/jacobtodd/Projects/sesx-to-logic
-git add .gitignore template/.gitkeep
-git commit -m "chore: project scaffold"
+pip install aaf2
+```
+
+Expected: `Successfully installed aaf2-...`
+
+- [ ] **Step 4: Commit**
+
+```bash
+git add .gitignore requirements.txt
+git commit -m "chore: project scaffold with aaf2 dependency"
 ```
 
 ---
@@ -60,7 +68,8 @@ git commit -m "chore: project scaffold"
 
 **Files:**
 - Create: `tests/fixtures/test.sesx`
-- Create: `converter.py` (parse_sesx function only)
+- Create: `tests/test_parse_sesx.py`
+- Create: `converter.py` (parse_sesx only)
 
 - [ ] **Step 1: Create test fixture**
 
@@ -82,7 +91,7 @@ Create `tests/fixtures/test.sesx`:
 </sesx>
 ```
 
-- [ ] **Step 2: Write the failing test**
+- [ ] **Step 2: Write the failing tests**
 
 Create `tests/test_parse_sesx.py`:
 
@@ -94,33 +103,39 @@ import pytest
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'test.sesx')
 
+
 def test_parse_returns_two_tracks():
     tracks = parse_sesx(FIXTURE)
     assert len(tracks) == 2
+
 
 def test_track_names():
     tracks = parse_sesx(FIXTURE)
     assert tracks[0]['name'] == 'Narration'
     assert tracks[1]['name'] == 'Music'
 
-def test_clip_timing():
+
+def test_clip_timing_seconds():
     tracks = parse_sesx(FIXTURE)
     clip = tracks[0]['clips'][0]
     assert clip['start'] == pytest.approx(0.0)
-    assert clip['duration'] == pytest.approx(3.0)   # 132300 / 44100
+    assert clip['duration'] == pytest.approx(3.0)    # 132300 / 44100
+    assert clip['src_offset'] == pytest.approx(0.0)  # sourceIn / sampleRate
+
 
 def test_clip_file_path():
     tracks = parse_sesx(FIXTURE)
     assert tracks[0]['clips'][0]['file'] == '/tmp/narration.wav'
 
+
 def test_second_track_clip_start():
     tracks = parse_sesx(FIXTURE)
     clip = tracks[1]['clips'][0]
-    assert clip['start'] == pytest.approx(1.0)      # 44100 / 44100
-    assert clip['duration'] == pytest.approx(5.0)   # 220500 / 44100
+    assert clip['start'] == pytest.approx(1.0)       # 44100 / 44100
+    assert clip['duration'] == pytest.approx(5.0)    # 220500 / 44100
 ```
 
-- [ ] **Step 3: Run test to verify it fails**
+- [ ] **Step 3: Run tests to verify they fail**
 
 ```bash
 cd /Users/jacobtodd/Projects/sesx-to-logic
@@ -136,7 +151,6 @@ Create `converter.py`:
 ```python
 import argparse
 import os
-import shutil
 import sys
 import xml.etree.ElementTree as ET
 
@@ -144,13 +158,15 @@ import xml.etree.ElementTree as ET
 def parse_sesx(sesx_path):
     try:
         tree = ET.parse(sesx_path)
-    except (FileNotFoundError, ET.ParseError) as e:
-        sys.exit(f"Error reading {sesx_path}: {e}")
+    except FileNotFoundError:
+        sys.exit(f"File not found: {sesx_path}")
+    except ET.ParseError as e:
+        sys.exit(f"Malformed XML in {sesx_path}: {e}")
 
     root = tree.getroot()
     session = root.find('session') if root.tag == 'sesx' else root
     if session is None:
-        sys.exit(f"Error: no <session> element found in {sesx_path}")
+        sys.exit(f"No <session> element found in {sesx_path}")
 
     sample_rate = float(session.get('sampleRate', 44100))
     tracks = []
@@ -161,8 +177,9 @@ def parse_sesx(sesx_path):
             file_path = clip.get('absoluteSourcePath') or clip.get('file', '')
             clips.append({
                 'name': clip.get('name', ''),
-                'start': float(clip.get('startTime', 0)) / sample_rate,
-                'duration': float(clip.get('duration', 0)) / sample_rate,
+                'start':      float(clip.get('startTime', 0))  / sample_rate,
+                'duration':   float(clip.get('duration', 0))   / sample_rate,
+                'src_offset': float(clip.get('sourceIn', 0))   / sample_rate,
                 'file': file_path,
             })
         tracks.append({
@@ -173,12 +190,12 @@ def parse_sesx(sesx_path):
     return tracks
 
 
-def build_logicx(tracks, template_path, output_path):
-    pass  # implemented in Task 5
+def write_aaf(tracks, out_path, session_name='Session'):
+    pass  # implemented in Task 3
 
 
 def main():
-    pass  # implemented in Task 6
+    pass  # implemented in Task 4
 
 
 if __name__ == '__main__':
@@ -202,307 +219,246 @@ git commit -m "feat: sesx parser with tests"
 
 ---
 
-## Task 3: Template creation + plist inspector
+## Task 3: AAF writer
 
 **Files:**
-- Create: `inspect_template.py`
+- Modify: `converter.py` — implement `write_aaf`
+- Create: `tests/test_write_aaf.py`
 
-**Prerequisites:** You must create `template/template.logicx` by hand before Task 4.
+The `write_aaf` function follows the same pattern as `ptx_to_aaf.py` in the existing protools-to-logic project:
+- One `CompositionMob` holds the full timeline
+- Each unique audio file gets a `SourceMob` (physical file descriptor) + `MasterMob` (reference level)
+- Each track becomes a sound slot with `SourceClip`s at sample-accurate positions and `Filler`s in gaps
+- Audio files referenced via `NetworkLocator` (file URI)
 
-- [ ] **Step 1: Create the template in Logic Pro**
+- [ ] **Step 1: Write the failing integration test**
 
-1. Open Logic Pro → File → New → Empty Project
-2. Add one Audio track (click the `+` button, choose Audio)
-3. Record or drag any short audio file onto the track to create one region
-4. File → Save As → save as `template.logicx` inside `/Users/jacobtodd/Projects/sesx-to-logic/template/`
-5. Quit Logic Pro
-
-- [ ] **Step 2: Write the inspector**
-
-Create `inspect_template.py`:
+Create `tests/test_write_aaf.py`:
 
 ```python
-#!/usr/bin/env python3
-import plistlib
-import os
-import sys
-import json
-
-
-def summarize(obj, depth=0, max_depth=5, max_list=2):
-    if depth > max_depth:
-        return '…'
-    if isinstance(obj, dict):
-        return {k: summarize(v, depth + 1, max_depth, max_list) for k, v in list(obj.items())[:30]}
-    if isinstance(obj, list):
-        if not obj:
-            return []
-        sample = [summarize(obj[0], depth + 1, max_depth, max_list)]
-        if len(obj) > 1:
-            sample.append(f'… ({len(obj)} items total)')
-        return sample
-    if isinstance(obj, bytes):
-        return f'<bytes len={len(obj)}>'
-    return obj
-
-
-def main():
-    template_path = sys.argv[1] if len(sys.argv) > 1 else 'template/template.logicx'
-    project_data = os.path.join(template_path, 'projectData')
-    if not os.path.exists(project_data):
-        sys.exit(f"Not found: {project_data}\nRun: python inspect_template.py path/to/template.logicx")
-
-    with open(project_data, 'rb') as f:
-        data = plistlib.load(f)
-
-    print(json.dumps(summarize(data), indent=2, default=str))
-
-
-if __name__ == '__main__':
-    main()
-```
-
-- [ ] **Step 3: Run the inspector and capture output**
-
-```bash
-cd /Users/jacobtodd/Projects/sesx-to-logic
-python inspect_template.py template/template.logicx 2>&1 | tee template_structure.txt
-```
-
-Read the output. You are looking for:
-- A list (array) of dicts that represent audio tracks — look for entries containing a track name string matching the name you gave your track in Logic
-- Within a track entry, a list of region/clip dicts — look for entries containing timing numbers and a reference to an audio filename
-
-Common key names seen in Logic Pro project plists: `"tracks"`, `"edlTrackList"`, `"audioTrackList"`, `"pluginTracks"`. The clip/region list is often nested inside the track dict. Note down:
-1. The key path to the track list (e.g., `plist["tracks"]`)
-2. The key name for a track's name field (e.g., `"name"`)
-3. The key name for a track's clip/region list (e.g., `"clips"` or `"regions"`)
-4. The key names for clip start, duration, and audio file reference
-
-You will use these in Task 5.
-
-- [ ] **Step 4: Commit**
-
-```bash
-git add inspect_template.py template/
-git commit -m "feat: template inspector utility"
-```
-
----
-
-## Task 4: Audio file copying
-
-**Files:**
-- Modify: `converter.py` — fill in the audio-copy portion of `build_logicx`
-
-This part of `build_logicx` is independent of the plist structure and can be implemented immediately.
-
-- [ ] **Step 1: Write failing test for audio copy**
-
-Add to `tests/test_build_logicx.py` (create file):
-
-```python
-import sys, os
+import sys, os, tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
-from converter import build_logicx
-import plistlib
+from converter import write_aaf
+import aaf2
 
 
-def make_fake_template(tmp_path):
-    template = tmp_path / 'fake_template.logicx'
-    template.mkdir()
-    (template / 'Media').mkdir()
-    plist = {'tracks': [{'name': 'Audio 1', 'clips': [{'name': 'r', 'start': 0.0, 'duration': 1.0, 'file': 'r.wav'}]}]}
-    with open(template / 'projectData', 'wb') as f:
-        plistlib.dump(plist, f, fmt=plistlib.FMT_BINARY)
-    return str(template)
+def make_wav(path, nframes=44100, sample_rate=44100, channels=1, bits=16):
+    import struct, wave
+    with wave.open(path, 'w') as wf:
+        wf.setnchannels(channels)
+        wf.setsampwidth(bits // 8)
+        wf.setframerate(sample_rate)
+        wf.writeframes(b'\x00' * nframes * channels * (bits // 8))
 
 
-def test_audio_files_copied_into_media(tmp_path):
-    src_audio = tmp_path / 'hello.wav'
-    src_audio.write_bytes(b'RIFF')
-
+def test_aaf_file_is_created(tmp_path):
+    wav = str(tmp_path / 'test.wav')
+    make_wav(wav)
     tracks = [{'name': 'Track 1', 'clips': [
-        {'name': 'hello', 'start': 0.0, 'duration': 1.0, 'file': str(src_audio)}
+        {'name': 'c1', 'start': 0.0, 'duration': 1.0, 'src_offset': 0.0, 'file': wav}
     ]}]
-
-    output = str(tmp_path / 'out.logicx')
-    build_logicx(tracks, make_fake_template(tmp_path), output)
-
-    assert os.path.exists(os.path.join(output, 'Media', 'hello.wav'))
+    out = str(tmp_path / 'out.aaf')
+    write_aaf(tracks, out)
+    assert os.path.exists(out)
 
 
-def test_missing_audio_file_warns_and_continues(tmp_path, capsys):
+def test_aaf_has_composition_mob(tmp_path):
+    wav = str(tmp_path / 'test.wav')
+    make_wav(wav)
+    tracks = [{'name': 'Vocals', 'clips': [
+        {'name': 'v1', 'start': 0.0, 'duration': 1.0, 'src_offset': 0.0, 'file': wav}
+    ]}]
+    out = str(tmp_path / 'out.aaf')
+    write_aaf(tracks, out)
+
+    with aaf2.open(out, 'r') as f:
+        comps = [m for m in f.content.mobs if isinstance(m, aaf2.mobs.CompositionMob)]
+        assert len(comps) == 1
+
+
+def test_missing_audio_warns_and_continues(tmp_path, capsys):
     tracks = [{'name': 'Track 1', 'clips': [
-        {'name': 'ghost', 'start': 0.0, 'duration': 1.0, 'file': '/nonexistent/ghost.wav'}
+        {'name': 'ghost', 'start': 0.0, 'duration': 1.0, 'src_offset': 0.0,
+         'file': '/nonexistent/ghost.wav'}
     ]}]
-
-    output = str(tmp_path / 'out.logicx')
-    build_logicx(tracks, make_fake_template(tmp_path), output)
-
+    out = str(tmp_path / 'out.aaf')
+    write_aaf(tracks, out)
     captured = capsys.readouterr()
-    assert 'Warning' in captured.out or 'warning' in captured.out.lower()
+    assert 'warning' in captured.out.lower() or 'not found' in captured.out.lower()
+    assert os.path.exists(out)
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [ ] **Step 2: Run tests to verify they fail**
 
 ```bash
-python -m pytest tests/test_build_logicx.py -v
+python -m pytest tests/test_write_aaf.py -v
 ```
 
-Expected: FAIL — `build_logicx` is a no-op
+Expected: FAIL — `write_aaf` is a no-op
 
-- [ ] **Step 3: Implement the clone + audio-copy portion of build_logicx**
+- [ ] **Step 3: Implement write_aaf**
 
-Replace `build_logicx` in `converter.py`:
-
-```python
-def build_logicx(tracks, template_path, output_path):
-    if not os.path.exists(template_path):
-        sys.exit(
-            f"Template not found: {template_path}\n"
-            "Create template/template.logicx in Logic Pro first (see README)."
-        )
-
-    if os.path.exists(output_path):
-        shutil.rmtree(output_path)
-    shutil.copytree(template_path, output_path)
-
-    media_dir = os.path.join(output_path, 'Media')
-    os.makedirs(media_dir, exist_ok=True)
-
-    for track in tracks:
-        for clip in track['clips']:
-            src = clip['file']
-            if not os.path.exists(src):
-                print(f"Warning: audio file not found, skipping: {src}")
-                clip['_dest'] = None
-                continue
-            dest_name = os.path.basename(src)
-            shutil.copy2(src, os.path.join(media_dir, dest_name))
-            clip['_dest'] = dest_name
-
-    _patch_plist(tracks, output_path)
-```
-
-Also add this stub so the file is valid:
+Replace the `write_aaf` stub in `converter.py`:
 
 ```python
-def _patch_plist(tracks, output_path):
-    pass  # implemented in Task 5
+def write_aaf(tracks, out_path, session_name='Session'):
+    import aaf2
+    from aaf2.rational import AAFRational
+    from aaf2.auid import AUID
+    import pathlib
+
+    SAMPLE_RATE = 44100
+    edit_rate = AAFRational(SAMPLE_RATE, 1)
+    PCM_COMPRESSION = AUID('04020202-0000-0000-060e-2b3404010101')
+
+    def parse_wav_info(path):
+        import struct, wave
+        try:
+            with wave.open(path, 'r') as wf:
+                return wf.getnframes(), wf.getnchannels(), wf.getframerate(), wf.getsampwidth() * 8
+        except Exception:
+            # Fallback for RF64/non-standard WAV
+            try:
+                with open(path, 'rb') as f:
+                    f.read(4); f.read(4); f.read(4)  # RIFF, size, WAVE
+                    while True:
+                        cid = f.read(4)
+                        if len(cid) < 4: return None
+                        sz = struct.unpack('<I', f.read(4))[0]
+                        if cid == b'fmt ':
+                            fmt = f.read(min(sz, 40))
+                            _, nch, sr, _, ba, bits = struct.unpack_from('<HHLLHH', fmt)
+                            if sz > 16: f.read(sz - 16)
+                        elif cid == b'data':
+                            nframes = sz // (nch * (bits // 8)) if bits and nch else 0
+                            return nframes, nch, sr, bits
+                        else:
+                            f.read(sz + sz % 2)
+            except Exception:
+                return None
+
+    file_mob_cache = {}
+
+    def get_or_create_mobs(f, wav_path):
+        if wav_path in file_mob_cache:
+            return file_mob_cache[wav_path]
+
+        info = parse_wav_info(wav_path)
+        if info is None:
+            return None
+        nframes, nchannels, sr, bits = info
+        block_align = nchannels * (bits // 8)
+
+        src = f.create.SourceMob()
+        src.name = pathlib.Path(wav_path).name
+        desc = f.create.PCMDescriptor()
+        desc['SampleRate'].value        = AAFRational(sr, 1)
+        desc['AudioSamplingRate'].value  = AAFRational(sr, 1)
+        desc['Channels'].value           = nchannels
+        desc['QuantizationBits'].value   = bits
+        desc['BlockAlign'].value         = block_align
+        desc['AverageBPS'].value         = sr * block_align
+        desc['Length'].value             = nframes
+        desc['Compression'].value        = PCM_COMPRESSION
+        loc = f.create.NetworkLocator()
+        loc['URLString'].value = pathlib.Path(wav_path).as_uri()
+        desc['Locator'].append(loc)
+        src.descriptor = desc
+        slot = src.create_sound_slot(edit_rate=AAFRational(sr, 1))
+        slot.slot_id = 1
+        null_clip = f.create.SourceClip(media_kind='sound', length=nframes)
+        slot.segment.length = nframes
+        slot.segment.components.append(null_clip)
+        f.content.mobs.append(src)
+
+        mmob = f.create.MasterMob()
+        mmob.name = pathlib.Path(wav_path).stem
+        m_slot = mmob.create_sound_slot(edit_rate=AAFRational(sr, 1))
+        m_slot.slot_id = 1
+        m_clip = f.create.SourceClip(
+            media_kind='sound', length=nframes,
+            mob_id=src.mob_id, slot_id=1, start=0)
+        m_slot.segment.length = nframes
+        m_slot.segment.components.append(m_clip)
+        f.content.mobs.append(mmob)
+
+        file_mob_cache[wav_path] = (mmob, nframes)
+        return mmob, nframes
+
+    with aaf2.open(out_path, 'w') as f:
+        comp = f.create.CompositionMob()
+        comp.name = session_name
+        f.content.mobs.append(comp)
+
+        for slot_id, track in enumerate(tracks, start=1):
+            t_slot = comp.create_sound_slot(edit_rate=edit_rate)
+            t_slot.slot_id = slot_id
+            t_slot.name = track['name']
+            cursor = 0  # running position in samples
+
+            for clip in track['clips']:
+                start_samples = int(clip['start'] * SAMPLE_RATE)
+                duration_samples = int(clip['duration'] * SAMPLE_RATE)
+                src_offset_samples = int(clip['src_offset'] * SAMPLE_RATE)
+
+                if start_samples > cursor:
+                    gap = start_samples - cursor
+                    t_slot.segment.components.append(
+                        f.create.Filler(media_kind='sound', length=gap))
+                    cursor += gap
+
+                wav_path = clip['file']
+                if not os.path.exists(wav_path):
+                    print(f"Warning: audio file not found, inserting silence: {wav_path}")
+                    t_slot.segment.components.append(
+                        f.create.Filler(media_kind='sound', length=duration_samples))
+                    cursor += duration_samples
+                    continue
+
+                result = get_or_create_mobs(f, wav_path)
+                if result is None:
+                    print(f"Warning: could not read audio file, inserting silence: {wav_path}")
+                    t_slot.segment.components.append(
+                        f.create.Filler(media_kind='sound', length=duration_samples))
+                    cursor += duration_samples
+                    continue
+
+                mmob, file_nframes = result
+                src_off = min(src_offset_samples, max(0, file_nframes - 1))
+                length = min(duration_samples, file_nframes - src_off)
+                if length <= 0:
+                    length = 1
+
+                t_slot.segment.components.append(f.create.SourceClip(
+                    media_kind='sound',
+                    length=length,
+                    mob_id=mmob.mob_id,
+                    slot_id=1,
+                    start=src_off,
+                ))
+                cursor += length
+
+            t_slot.segment.length = cursor
 ```
 
 - [ ] **Step 4: Run tests to verify they pass**
 
 ```bash
-python -m pytest tests/test_build_logicx.py -v
+python -m pytest tests/test_write_aaf.py -v
 ```
 
-Expected: 2 passed (plist patch is a no-op, tests only check file copy)
+Expected: 3 passed
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add converter.py tests/test_build_logicx.py
-git commit -m "feat: build_logicx clones template and copies audio files"
+git add converter.py tests/test_write_aaf.py
+git commit -m "feat: aaf writer using aaf2 library"
 ```
 
 ---
 
-## Task 5: Plist patching
-
-**Prerequisites:** Complete Task 3 Step 3 — you must know the plist key names from your template before writing this task.
-
-**Files:**
-- Modify: `converter.py` — implement `_patch_plist`
-
-The strategy is prototype-cloning: read the template's existing track and clip entries, use them as structural templates, clone and modify for each new track/clip. This avoids hardcoding Logic's internal key names as long as you identify the right list in the plist.
-
-- [ ] **Step 1: Add constants block at top of converter.py based on inspector output**
-
-At the top of `converter.py` (after imports), add a block that documents the discovered key names. Fill these in from your Task 3 inspector output:
-
-```python
-# ── Logic plist key names (discovered via inspect_template.py) ──────────────
-# Set these after running: python inspect_template.py template/template.logicx
-# Look for the list of track dicts and the clip/region list within each track.
-
-PLIST_TRACK_LIST_KEYPATH = []   # e.g. [] if tracks = plist["tracks"]
-                                 # or ["document"] if tracks = plist["document"]["tracks"]
-PLIST_TRACK_LIST_KEY = "tracks" # the key whose value is the list of track dicts
-PLIST_TRACK_NAME_KEY = "name"   # key for track name within a track dict
-PLIST_CLIP_LIST_KEY = "clips"   # key for the clip/region list within a track dict
-PLIST_CLIP_NAME_KEY = "name"    # key for clip name within a clip dict
-PLIST_CLIP_START_KEY = "start"  # key for clip start position (seconds or samples — check inspector)
-PLIST_CLIP_DURATION_KEY = "duration"  # key for clip duration
-PLIST_CLIP_FILE_KEY = "file"    # key for audio filename within a clip dict
-PLIST_TIME_UNIT = "seconds"     # "seconds" or "samples" — check inspector output
-PLIST_SAMPLE_RATE = 44100       # only used if PLIST_TIME_UNIT == "samples"
-```
-
-- [ ] **Step 2: Implement _patch_plist**
-
-Replace the `_patch_plist` stub in `converter.py`:
-
-```python
-def _patch_plist(tracks, output_path):
-    import plistlib
-    import copy
-
-    project_data_path = os.path.join(output_path, 'projectData')
-    with open(project_data_path, 'rb') as f:
-        plist = plistlib.load(f)
-
-    # Navigate to the container dict that holds the track list
-    container = plist
-    for key in PLIST_TRACK_LIST_KEYPATH:
-        container = container[key]
-
-    template_tracks = container[PLIST_TRACK_LIST_KEY]
-    if not template_tracks:
-        sys.exit("Template has no tracks — open template.logicx in Logic and add at least one audio track with one region.")
-
-    track_proto = template_tracks[0]
-    clip_proto = track_proto[PLIST_CLIP_LIST_KEY][0] if track_proto.get(PLIST_CLIP_LIST_KEY) else {}
-
-    def to_plist_time(seconds):
-        if PLIST_TIME_UNIT == "samples":
-            return int(seconds * PLIST_SAMPLE_RATE)
-        return seconds
-
-    new_tracks = []
-    for track in tracks:
-        new_track = copy.deepcopy(track_proto)
-        new_track[PLIST_TRACK_NAME_KEY] = track['name']
-        new_clips = []
-        for clip in track['clips']:
-            if clip.get('_dest') is None:
-                continue
-            new_clip = copy.deepcopy(clip_proto)
-            new_clip[PLIST_CLIP_NAME_KEY] = clip['name']
-            new_clip[PLIST_CLIP_START_KEY] = to_plist_time(clip['start'])
-            new_clip[PLIST_CLIP_DURATION_KEY] = to_plist_time(clip['duration'])
-            new_clip[PLIST_CLIP_FILE_KEY] = clip['_dest']
-            new_clips.append(new_clip)
-        new_track[PLIST_CLIP_LIST_KEY] = new_clips
-        new_tracks.append(new_track)
-
-    container[PLIST_TRACK_LIST_KEY] = new_tracks
-
-    with open(project_data_path, 'wb') as f:
-        plistlib.dump(plist, f, fmt=plistlib.FMT_BINARY)
-```
-
-- [ ] **Step 3: Commit**
-
-```bash
-git add converter.py
-git commit -m "feat: plist patching via prototype-clone"
-```
-
----
-
-## Task 6: CLI wiring + integration test
+## Task 4: CLI wiring
 
 **Files:**
 - Modify: `converter.py` — implement `main()`
@@ -514,23 +470,20 @@ Replace the `main` stub in `converter.py`:
 ```python
 def main():
     parser = argparse.ArgumentParser(
-        description='Convert Adobe Audition .sesx sessions to Logic Pro .logicx bundles'
+        description='Convert Adobe Audition .sesx sessions to .aaf for Logic Pro import'
     )
     parser.add_argument('input', help='Path to .sesx file')
-    parser.add_argument('--output', required=True, help='Path to write .logicx bundle')
-    parser.add_argument(
-        '--template',
-        default=os.path.join(os.path.dirname(__file__), 'template', 'template.logicx'),
-        help='Path to template .logicx bundle (default: template/template.logicx)'
-    )
+    parser.add_argument('--output', required=True, help='Path to write .aaf file')
     args = parser.parse_args()
 
     tracks = parse_sesx(args.input)
     if not tracks:
         sys.exit("No audio tracks found in the session file.")
 
-    build_logicx(tracks, args.template, args.output)
+    session_name = os.path.splitext(os.path.basename(args.input))[0]
+    write_aaf(tracks, args.output, session_name=session_name)
     print(f"Done: {args.output}")
+    print("Open in Logic Pro via: File → Open → select the .aaf file")
 
 
 if __name__ == '__main__':
@@ -547,26 +500,22 @@ Expected: all tests pass
 
 - [ ] **Step 3: Integration test — run a real conversion**
 
-Copy a real `.sesx` file into the project root (or use an absolute path) and run:
-
 ```bash
-python converter.py /path/to/real.sesx --output /tmp/test_output.logicx
+python converter.py /path/to/real.sesx --output /tmp/test_output.aaf
 ```
 
 Expected output:
 ```
-Done: /tmp/test_output.logicx
+Done: /tmp/test_output.aaf
+Open in Logic Pro via: File → Open → select the .aaf file
 ```
 
 - [ ] **Step 4: Verify in Logic Pro**
 
-Open `/tmp/test_output.logicx` in Logic Pro. Verify:
+Open Logic Pro → **File → Open** → select `/tmp/test_output.aaf`. Logic will import it and ask where to copy the audio. Point it at the folder containing the original audio files. Verify:
 - Track count matches the `.sesx` session
 - Track names match
 - Clips appear at the correct positions on the timeline
-- Audio plays back correctly
-
-If Logic shows an error or the project opens blank, re-run `inspect_template.py` and check that the constants in Task 5 Step 1 are correct.
 
 - [ ] **Step 5: Commit**
 
