@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<sesx version="1.0">
+    <session appBuild="20.0.0.41" appVersion="20.0" audioChannelType="stereo" bitDepth="32" duration="264600" sampleRate="44100">
+        <tracks>
+            <audioTrack index="0" name="Narration" visible="true">
+                <audioClip absoluteSourcePath="/tmp/narration.wav" file="narration.wav" name="narration" startTime="0" duration="132300" sourceIn="0" sourceOut="132300"/>
+            </audioTrack>
+            <audioTrack index="1" name="Music" visible="true">
+                <audioClip absoluteSourcePath="/tmp/music.wav" file="music.wav" name="music" startTime="44100" duration="220500" sourceIn="0" sourceOut="220500"/>
+            </audioTrack>
+        </tracks>
+    </session>
+</sesx>
